@@ -68,7 +68,10 @@
   .cal canvas{max-width:100%;max-height:100%;touch-action:none;background:#fff}
   .cal .pie{display:flex;gap:8px;align-items:center;margin-top:10px}
   .cal .pie input{width:90px;padding:10px;border-radius:8px;border:0;font-size:16px}
-  .guia{position:fixed;inset:0;background:#000;z-index:40;color:#fff}
+  .guia{position:fixed;inset:0;background:#000;z-index:40;color:#fff;overflow:hidden}
+  .g-zoom{position:absolute;left:0;right:0;bottom:118px;display:flex;justify-content:center;gap:10px}
+  .g-zoom button{background:rgba(0,0,0,.55);color:#fff;border:2px solid rgba(255,255,255,.5);border-radius:20px;min-width:48px;height:38px;font-size:15px;font-weight:700}
+  .g-zoom button.on{background:#fd6711;border-color:#fd6711}
   .guia video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
   .g-top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:linear-gradient(rgba(0,0,0,.65),transparent)}
   .g-top b{font-size:16px}
@@ -294,6 +297,7 @@
   </div>
   <div class="g-ayuda" id="gAyuda"></div>
   <div class="g-nivel" id="gBurbuja"><div id="gPunto"></div></div>
+  <div class="g-zoom" id="gZoom"><button data-z="1">1×</button><button data-z="2">2×</button><button data-z="3">3×</button></div>
   <div class="g-pie"><button class="g-disparo" id="gDisparar" aria-label="Tomar foto"></button></div>
 </div>
 
@@ -926,7 +930,7 @@ function areaVerde(d, mk){
     const i = ((y*p)*w + x*p)*4, c = hsv(px[i], px[i+1], px[i+2]);
     if(c.s > 0.28 && c.v > 0.2 && c.h >= hMin && c.h <= hMax){ g[y*W+x] = 1; n++; sh += c.h; }
   }
-  if(n < W*H*0.12) return null;
+  if(n < W*H*0.06) return null;
   const col = new Int32Array(W), fil = new Int32Array(H);
   for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(g[y*W+x]){ col[x]++; fil[y]++; }
   let gx1 = 0, gx2 = W-1, gy1 = 0, gy2 = H-1;
@@ -1493,13 +1497,13 @@ function distanciaFoto(id){
   const st = estado.fotos[id];
   if(!st.ref || !st.ladoOrig) return null;
   const fr = focalRel(st);
-  return { cm: fr.f * st.diagOrig * MARCADOR_CM / st.ladoOrig, precisa: fr.precisa };
+  return { cm: fr.f * (st.video ? (st.zoomVid || 1) : 1) * st.diagOrig * MARCADOR_CM / st.ladoOrig, precisa: fr.precisa };
 }
 function ajustarDistancia(){
   const st = estado.fotos.FRONTAL, real = Number($('distReal').value);
   if(!st.ref || !st.ladoOrig) return toast('Primero toma la foto frontal con la tarjeta.', 'er');
   if(!(real >= 10)) return toast('Escribe la distancia medida en cm.', 'er');
-  ls(st.video ? 'focalRelVid' : 'focalRel', String(real * st.ladoOrig / MARCADOR_CM / st.diagOrig));
+  ls(st.video ? 'focalRelVid' : 'focalRel', String(real * st.ladoOrig / MARCADOR_CM / st.diagOrig / (st.video ? (st.zoomVid || 1) : 1)));
   pintarEstadoDist();
   CARAS.forEach(c=>mostrarMedidas(c.id));
   toast('Distancia ajustada para este celular.', 'ok');
@@ -1526,7 +1530,7 @@ async function abrirGuia(id){
   window.addEventListener('devicemotion', alMover);
   try{
     guia.stream = await navigator.mediaDevices.getUserMedia({ audio:false,
-      video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1440} } });
+      video:{ facingMode:{ideal:'environment'}, width:{ideal:3840}, height:{ideal:2160} } });
   }catch(e){
     cerrarGuia();
     toast('No se pudo abrir la cámara en vivo (' + (e.name||e) + '). Usa el botón Tomar.', 'er', 6000);
@@ -1536,7 +1540,31 @@ async function abrirGuia(id){
   $('guia').classList.remove('oculto');
   try{ await v.play(); }catch(e){}
   guia.ultimoMov = 0; pintarNivel();
+  ponerZoom(Number(ls('zoomGuia')) || 2);
   guia.timer = setInterval(analizarCuadro, 450);
+}
+/**
+ * Zoom de la cámara guiada: óptico/nativo si el celular lo permite; si no, se usa el centro de la imagen
+ * (la vista se amplía igual que la foto que se guarda).
+ */
+async function ponerZoom(z){
+  ls('zoomGuia', String(z));
+  document.querySelectorAll('#gZoom button').forEach(b=>b.classList.toggle('on', Number(b.dataset.z) === z));
+  const v = $('gVideo'), t = guia.stream && guia.stream.getVideoTracks()[0];
+  guia.zNat = 1; guia.zDig = z;
+  try{
+    const cap = t && t.getCapabilities ? t.getCapabilities() : null;
+    if(cap && cap.zoom && cap.zoom.max >= z){
+      await t.applyConstraints({ advanced:[{ zoom: Math.max(cap.zoom.min || 1, z) }] });
+      guia.zNat = z; guia.zDig = 1;
+    }
+  }catch(e){ guia.zNat = 1; guia.zDig = z; }
+  v.style.transform = guia.zDig > 1 ? 'scale(' + guia.zDig + ')' : '';
+}
+/** Parte del video que se ve con el zoom digital (centro). */
+function zonaVideo(v){
+  const z = guia.zDig || 1, sw = v.videoWidth / z, sh = v.videoHeight / z;
+  return { sx: (v.videoWidth - sw) / 2, sy: (v.videoHeight - sh) / 2, sw, sh };
 }
 function cerrarGuia(){
   clearInterval(guia.timer); guia.timer = null;
@@ -1596,18 +1624,19 @@ function analizarCuadro(){
   const v = $('gVideo'), chip = $('gDist');
   if(guia.id === 'SUPERIOR'){ chip.className = 'g-chip'; chip.textContent = 'Vista superior: solo imagen'; guia.okDist = true; pintarDisparo(); return; }
   if(!v.videoWidth) return;
-  const W = 800, H = Math.round(v.videoHeight * W / v.videoWidth);
+  const zv = zonaVideo(v);
+  const W = 1000, H = Math.round(zv.sh * W / zv.sw);
   const c = guia.lienzo || (guia.lienzo = document.createElement('canvas'));
   c.width = W; c.height = H;
   const x = c.getContext('2d', {willReadFrequently:true});
-  x.drawImage(v, 0, 0, W, H);
-  const r = detectarFondo(x.getImageData(0,0,W,H), 40);
+  x.drawImage(v, zv.sx, zv.sy, zv.sw, zv.sh, 0, 0, W, H);
+  const r = { marcador: detectarMarcador(x.getImageData(0,0,W,H)) };
   if(!r.marcador){
     chip.className = 'g-chip mal'; chip.textContent = 'Distancia: no veo la tarjeta';
     guia.okDist = false; pintarDisparo(); return;
   }
-  const lado = r.marcador.lado * v.videoWidth / W;
-  const d = focalRel({video:true}).f * Math.hypot(v.videoWidth, v.videoHeight) * MARCADOR_CM / lado;
+  const lado = r.marcador.lado * zv.sw / W;                       // en pixeles del video
+  const d = focalRel({video:true}).f * (guia.zNat || 1) * Math.hypot(v.videoWidth, v.videoHeight) * MARCADOR_CM / lado;
   guia.okDist = d >= DIST_MIN && d <= DIST_MAX;
   chip.className = 'g-chip ' + (guia.okDist ? 'ok' : 'mal');
   chip.textContent = guia.okDist ? '✓ Distancia ~' + Math.round(d) + ' cm'
@@ -1620,12 +1649,14 @@ function pintarDisparo(){
 }
 function dispararGuia(){
   const v = $('gVideo'); if(!v.videoWidth) return;
-  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-  c.getContext('2d').drawImage(v, 0, 0);
+  const zv = zonaVideo(v);
+  const c = document.createElement('canvas'); c.width = Math.round(zv.sw); c.height = Math.round(zv.sh);
+  c.getContext('2d').drawImage(v, zv.sx, zv.sy, zv.sw, zv.sh, 0, 0, c.width, c.height);
   const id = guia.id, aviso = !(guia.okDist && (guia.okNivel || !guia.g));
+  const zoomTotal = (guia.zNat || 1) * (guia.zDig || 1);
   c.toBlob(b=>{
     cerrarGuia();
-    estado.fotos[id].video = true;
+    estado.fotos[id].video = true; estado.fotos[id].zoomVid = zoomTotal;
     cargarFoto(id, b);
     if(aviso) toast('Foto tomada fuera de rango: revisa distancia o nivel.', 'er', 4000);
   }, 'image/jpeg', 0.95);
@@ -1946,6 +1977,7 @@ function iniciar(){
   $('btnAjDist').addEventListener('click', ajustarDistancia);
   $('gCerrar').addEventListener('click', cerrarGuia);
   $('gDisparar').addEventListener('click', dispararGuia);
+  document.querySelectorAll('#gZoom button').forEach(b=>b.addEventListener('click', ()=>ponerZoom(Number(b.dataset.z))));
   pintarEstadoDist();
   MARCADOR_CM = Number(ls('marcadorCm')) || 5;
   $('marcadorCm').value = MARCADOR_CM;

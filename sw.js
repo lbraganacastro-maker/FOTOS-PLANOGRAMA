@@ -1,6 +1,6 @@
 // Guarda la app en el celular para que abra sin señal (en tienda).
 // Al publicar una versión nueva, cambia el número de VERSION.
-const VERSION = 'fotos-gs1-v1';
+const VERSION = 'fotos-gs1-v2';
 const ARCHIVOS = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 const ZXING = 'https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js';
 
