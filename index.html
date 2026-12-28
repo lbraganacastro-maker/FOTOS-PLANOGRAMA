@@ -646,7 +646,7 @@ function construirFotos(){
     d.querySelector('[data-guia]').addEventListener('click', ()=>abrirGuia(c.id));
     $('cam_'+c.id).addEventListener('change', cargar);
     $('gal_'+c.id).addEventListener('change', cargar);
-    d.querySelectorAll('[data-rot]').forEach(b=>b.addEventListener('click', ()=>{ estado.fotos[c.id].rot += Number(b.dataset.rot); estado.fotos[c.id].recorte = null; procesar(c.id); }));
+    d.querySelectorAll('[data-rot]').forEach(b=>b.addEventListener('click', ()=>{ estado.fotos[c.id].rot += Number(b.dataset.rot); estado.fotos[c.id].recorte = null; estado.fotos[c.id].fina = null; procesar(c.id); }));
     d.querySelector('[data-quitar]').addEventListener('click', ()=>quitarFoto(c.id));
     $('auto_'+c.id).addEventListener('change', e=>{ estado.fotos[c.id].auto = e.target.checked; procesar(c.id); });
     $('blanco_'+c.id).addEventListener('change', e=>{ estado.fotos[c.id].blanco = e.target.checked; procesar(c.id); });
@@ -658,7 +658,7 @@ async function cargarFoto(id, file){
   estado.fotos[id].f35 = await leerF35(file);
   const url = URL.createObjectURL(file);
   const img = new Image();
-  img.onload = ()=>{ const st = estado.fotos[id]; st.img = img; st.rot = 0; st.recorte = null; $('ajustes_'+id).classList.remove('oculto'); procesar(id); };
+  img.onload = ()=>{ const st = estado.fotos[id]; st.img = img; st.rot = 0; st.recorte = null; st.fina = null; $('ajustes_'+id).classList.remove('oculto'); procesar(id); };
   img.onerror = ()=>toast('No se pudo abrir la imagen.', 'er');
   img.src = url;
   // Si aún no hay UPC, intenta leerlo de la foto del producto
@@ -1044,6 +1044,44 @@ function areaVerde(d, mk, orillas){
   const prod = { x1: mejor.a*p, x2: (mejor.b+1)*p, top: top*p, piso: piso*p, toca: mejor.toca };
   return { x: x1, y: y1, w: x2 - x1 + 1, h: y2 - y1 + 1, color: { h: sh/n, canal }, prot, prod };
 }
+/**
+ * Inclinación de la tarjeta en grados (positivo = girada en sentido del reloj), medida en sus cuatro orillas.
+ * La perspectiva inclina los lados en sentidos opuestos y se cancela al promediar.
+ */
+function anguloMarcador(d, mk){
+  const w = d.width, h = d.height, px = d.data, b = mk.box;
+  const L = (x, y) => { x = Math.min(w-1, Math.max(0, x|0)); y = Math.min(h-1, Math.max(0, y|0)); const i = (y*w+x)*4; return 0.299*px[i] + 0.587*px[i+1] + 0.114*px[i+2]; };
+  // borde entre papel (claro) y anillo (oscuro) a lo largo de una línea, con precisión subpíxel
+  const cruce = (x0, y0, dx, dy, n) => {
+    const claro = L(x0, y0), osc = L(x0 + dx*n, y0 + dy*n), mid = (claro + osc) / 2;
+    if(claro - osc < 40) return null;
+    let a = claro;
+    for(let k=1;k<=n;k++){ const v = L(x0 + dx*k, y0 + dy*k); if(v < mid) return (k - 1) + (a - mid) / Math.max(1, a - v); a = v; }
+    return null;
+  };
+  const ajuste = pts => { // pendiente por mínimos cuadrados de puntos [t, valor]
+    if(pts.length < 4) return null;
+    let st = 0, sv = 0, stt = 0, stv = 0; const n = pts.length;
+    for(const [t, v] of pts){ st += t; sv += v; stt += t*t; stv += t*v; }
+    const den = n*stt - st*st; return den ? (n*stv - st*sv) / den : null;
+  };
+  const m = Math.max(4, Math.round(b.h*0.2)), arr = [], aba = [], izq = [], der = [];
+  for(let k=0.25;k<=0.75;k+=0.05){
+    const x = b.x + b.w*k, y = b.y + b.h*k;
+    let c = cruce(x, b.y - m*0.6, 0, 1, m); if(c != null) arr.push([x, b.y - m*0.6 + c]);
+    c = cruce(x, b.y + b.h + m*0.6, 0, -1, m); if(c != null) aba.push([x, b.y + b.h + m*0.6 - c]);
+    c = cruce(b.x - m*0.6, y, 1, 0, m); if(c != null) izq.push([y, b.x - m*0.6 + c]);
+    c = cruce(b.x + b.w + m*0.6, y, -1, 0, m); if(c != null) der.push([y, b.x + b.w + m*0.6 - c]);
+  }
+  const angs = [];
+  for(const s of [ajuste(arr), ajuste(aba)]) if(s != null) angs.push(Math.atan(s) * 180 / Math.PI);
+  for(const s of [ajuste(izq), ajuste(der)]) if(s != null) angs.push(-Math.atan(s) * 180 / Math.PI);
+  if(angs.length < 2) return null;
+  angs.sort((p, q) => p - q);
+  const prom = angs.reduce((p, q) => p + q, 0) / angs.length;
+  if(angs[angs.length-1] - angs[0] > 6) return null;          // medidas que no concuerdan: no se toca
+  return prom;
+}
 /** Tono (0–360), saturación y valor (0–1). */
 function hsv(r, g, b){
   const mx = Math.max(r,g,b), mn = Math.min(r,g,b), d = mx - mn;
@@ -1197,7 +1235,7 @@ function lienzoHD(st, box, rot, esc, alBorde){
     const gz = zona.getContext('2d');
     gz.translate(-bF.x, -bF.y);
     const cwF = rot % 180 === 0 ? iw : ih, chF = rot % 180 === 0 ? ih : iw;
-    gz.translate(cwF/2, chF/2); gz.rotate(rot*Math.PI/180); gz.drawImage(st.img, -iw/2, -ih/2, iw, ih);
+    gz.translate(cwF/2, chF/2); gz.rotate((rot + (st.fina || 0))*Math.PI/180); gz.drawImage(st.img, -iw/2, -ih/2, iw, ih);
     const foto = reducir(zona, {x:0, y:0, w:zona.width, h:zona.height}, pw, ph);
     const cf = document.createElement('canvas'); cf.width = pw; cf.height = ph;
     const gf = cf.getContext('2d', {willReadFrequently:true});
@@ -1341,7 +1379,7 @@ function procesar(id){
   const c = document.createElement('canvas'); c.width = cw; c.height = ch;
   const x = c.getContext('2d', {willReadFrequently:true});
   x.fillStyle = '#fff'; x.fillRect(0,0,cw,ch);
-  x.translate(cw/2, ch/2); x.rotate(rot*Math.PI/180); x.drawImage(st.img, -w/2, -h/2, w, h);
+  x.translate(cw/2, ch/2); x.rotate((rot + (st.fina || 0))*Math.PI/180); x.drawImage(st.img, -w/2, -h/2, w, h);
   x.setTransform(1,0,0,1,0,0);
   // copia sin blanquear para la calibración
   const base = document.createElement('canvas'); base.width = cw; base.height = ch;
@@ -1355,6 +1393,12 @@ function procesar(id){
     const datosTodo = x.getImageData(0,0,cw,ch);
     // La tarjeta se busca en toda la foto; el producto, en el recorte si lo hay
     const mk = detectarMarcador(datosTodo);
+    // Enderezar: si la tarjeta salió girada (celular ladeado), se gira la foto para que quede derecha
+    if(st.fina == null){
+      st.fina = 0;
+      const a = mk ? anguloMarcador(datosTodo, mk) : null;
+      if(a != null && Math.abs(a) >= 0.4 && Math.abs(a) <= 10){ st.fina = -a; return procesar(id); }
+    }
     // Fondo que no es blanco (se ve el escritorio, el monitor…): la hoja blanca y lo que toca las orillas
     // se tratan como fondo, y el producto es lo que queda en medio.
     let area = rec;
@@ -1377,6 +1421,15 @@ function procesar(id){
       // con ✂ manual, si las orillas del recorte son sobre todo cartulina de color, también se usa ese color
       if(!chroma && !verde){ verde = colorFondo(datos); if(verde) st.chroma = verde; }
       r = detectarFondo(datos, st.tol, true, tarjetaEn(ox, oy), null, chroma || verde, area.prot);
+      // La tarjeta va parada en la misma línea que el frente del producto (o más adelante): lo que quede
+      // debajo de su orilla inferior es piso o el borde del cajón, no producto.
+      if(st.autoArea && mk && r.box){
+        const corte = Math.round(mk.box.y + mk.box.h*1.22 + datos.height*0.01) - oy;
+        if(corte > r.box.y + r.box.h*0.75 && corte < r.box.y + r.box.h){
+          for(let y=Math.max(0,corte); y<datos.height; y++) for(let x2=0; x2<datos.width; x2++) r.fondo[y*datos.width + x2] = 1;
+          r.box.h = corte - r.box.y;
+        }
+      }
     } else if(chroma){
       r = detectarFondo(datosTodo, st.tol, false, tarjetaEn(0, 0), null, chroma);
     } else if(hoja){
