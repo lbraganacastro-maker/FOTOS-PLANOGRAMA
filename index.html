@@ -87,6 +87,8 @@
   .g-pie{position:absolute;left:0;right:0;bottom:0;padding:14px 12px 18px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;background:#000;height:112px;box-sizing:border-box}
   .g-auto{justify-self:end;background:rgba(0,0,0,.55);color:#fff;border:2px solid rgba(255,255,255,.5);border-radius:20px;height:38px;padding:0 12px;font-size:14px;font-weight:700}
   .g-auto.on{background:#12b76a;border-color:#12b76a}
+  #gNitida.listo{background:#12b76a;border-color:#12b76a;animation:latido 1s ease-in-out infinite alternate}
+  @keyframes latido{from{transform:scale(1)}to{transform:scale(1.08)}}
   .g-guias{position:absolute;pointer-events:none}
   .g-guias .linea{position:absolute;left:0;right:0;top:50%;border-top:2px dashed rgba(255,255,255,.75)}
   .g-guias .marco{position:absolute;left:18%;right:18%;top:12%;bottom:12%;border:2px solid rgba(255,255,255,.35);border-radius:6px}
@@ -312,7 +314,10 @@
   <div class="g-pie">
     <div class="g-zoom" id="gZoom"><button data-z="1">1×</button><button data-z="2">2×</button><button data-z="3">3×</button></div>
     <button class="g-disparo" id="gDisparar" aria-label="Tomar foto"></button>
-    <button class="g-auto" id="gAuto">Auto</button>
+    <div style="justify-self:end;display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+      <button class="g-auto" id="gNitida" title="Cierra la guía y abre la cámara normal del celular">📷 Nítida</button>
+      <button class="g-auto" id="gAuto">Auto</button>
+    </div>
   </div>
 </div>
 
@@ -1585,7 +1590,7 @@ async function abrirGuia(id){
   const v = $('gVideo'); v.srcObject = guia.stream;
   $('guia').classList.remove('oculto');
   try{ await v.play(); }catch(e){}
-  guia.ultimoMov = 0; guia.okEnc = false; guia.desde = 0;
+  guia.ultimoMov = 0; guia.okEnc = false; guia.desde = 0; guia.avisado = false;
   guia.auto = ls('autoDisparo') === '1'; $('gAuto').classList.toggle('on', guia.auto);
   $('gEnc').className = 'g-chip'; $('gEnc').textContent = 'Encuadre: buscando producto…'; $('gCaja').style.display = 'none';
   ajustarGuias(); v.onloadedmetadata = ajustarGuias; window.addEventListener('resize', ajustarGuias);
@@ -1738,6 +1743,8 @@ function pintarDisparo(){
   const sinSensor = !guia.g;     // si no hay sensor, no bloquea el indicador
   const listo = guia.okDist && guia.okEnc && (guia.okNivel || sinSensor);
   $('gDisparar').classList.toggle('ok', listo);
+  $('gNitida').classList.toggle('listo', listo);
+  if(listo && !guia.avisado){ guia.avisado = true; toast('Todo en verde. Para máxima nitidez: sin mover el celular, toca 📷 Nítida y dispara con 2× en la cámara.', 'ok', 5000); }
   // Disparo automático: si todo sigue en verde 1.5 s, cuenta 3-2-1 y toma la foto (sin mover el celular al tocar)
   const cu = $('gCuenta');
   if(!guia.auto || !listo){ guia.desde = 0; clearInterval(guia.tCuenta); guia.tCuenta = null; cu.style.display = 'none'; return; }
@@ -2082,6 +2089,13 @@ function iniciar(){
   $('gCerrar').addEventListener('click', cerrarGuia);
   $('gDisparar').addEventListener('click', dispararGuia);
   document.querySelectorAll('#gZoom button').forEach(b=>b.addEventListener('click', ()=>ponerZoom(Number(b.dataset.z))));
+  // Foto nítida: la guía ya dejó el celular en posición; se abre la cámara normal (resolución completa y zoom óptico)
+  $('gNitida').addEventListener('click', ()=>{
+    const id = guia.id, inp = $('cam_' + id);
+    estado.fotos[id].video = false;
+    inp.click();                 // debe ir directo en el toque para que el celular abra la cámara
+    cerrarGuia();
+  });
   $('gAuto').addEventListener('click', ()=>{ guia.auto = !guia.auto; ls('autoDisparo', guia.auto ? '1' : '0'); $('gAuto').classList.toggle('on', guia.auto); toast(guia.auto ? 'Disparo automático: toma la foto sola cuando todo está en verde.' : 'Disparo automático apagado.', 'in', 2500); pintarDisparo(); });
   pintarEstadoDist();
   MARCADOR_CM = Number(ls('marcadorCm')) || 5;
