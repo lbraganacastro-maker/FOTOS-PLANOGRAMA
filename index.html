@@ -1219,6 +1219,96 @@ function componerSobreBlanco(datos, r, chroma, tarjeta){
  * Imagen en alta resolución tomada de la foto ORIGINAL (no de la copia reducida para analizar):
  * se usa la máscara calculada, ampliada, y la misma corrección de color.
  */
+/**
+ * La tarjeta va parada en la misma línea que el frente del producto: lo que quede debajo de su orilla
+ * inferior es piso o el borde del cajón/entrepaño, no producto.
+ */
+function cortarPiso(r, mk, datos, oy){
+  if(!mk || !r || !r.box) return;
+  const corte = Math.round(mk.box.y + mk.box.h*1.22 + datos.height*0.01) - oy;
+  if(corte > r.box.y + r.box.h*0.6 && corte < r.box.y + r.box.h){
+    for(let y=Math.max(0,corte); y<datos.height; y++) for(let x2=0; x2<datos.width; x2++) r.fondo[y*datos.width + x2] = 1;
+    r.box.h = corte - r.box.y;
+  }
+}
+/** Rellena huecos chicos dentro del producto (reflejos que salieron transparentes). A: RGBA de la máscara. */
+function rellenarHuecos(A, W, H){
+  const N = W*H, fuera = new Uint8Array(N), pila = [];
+  const vacio = p => A[p*4] < 128;
+  for(let x=0;x<W;x++){ pila.push(x, (H-1)*W + x); }
+  for(let y=0;y<H;y++){ pila.push(y*W, y*W + W-1); }
+  while(pila.length){
+    const p = pila.pop(); if(fuera[p] || !vacio(p)) continue; fuera[p] = 1;
+    const x = p % W, y = (p - x)/W;
+    if(x>0) pila.push(p-1); if(x<W-1) pila.push(p+1); if(y>0) pila.push(p-W); if(y<H-1) pila.push(p+W);
+  }
+  // huecos: zonas vacías sin salida a la orilla; solo los chicos (< 1.5% del recuadro)
+  const visto = new Uint8Array(N), lim = N*0.015;
+  for(let s0=0;s0<N;s0++){
+    if(visto[s0] || fuera[s0] || !vacio(s0)) continue;
+    const zona = [s0]; visto[s0] = 1;
+    for(let k=0;k<zona.length;k++){
+      const p = zona[k], x = p % W, y = (p - x)/W;
+      for(const q of [x>0?p-1:-1, x<W-1?p+1:-1, y>0?p-W:-1, y<H-1?p+W:-1])
+        if(q >= 0 && !visto[q] && !fuera[q] && vacio(q)){ visto[q] = 1; zona.push(q); }
+    }
+    if(zona.length < lim) for(const p of zona){ const i = p*4; A[i] = A[i+1] = A[i+2] = 255; }
+  }
+  return A;
+}
+/**
+ * Orilla limpia: desenfoca la máscara y la vuelve a "cortar" con una rampa corta. Así se quitan los
+ * dientes de la orilla (contorno parejo, como trazado a mano) y queda un borde suave de 1–2 px.
+ */
+function suavizarOrilla(A, W, H){
+  const N = W*H, r = Math.max(2, Math.round(Math.max(W, H)/350));
+  let a = new Float32Array(N), t = new Float32Array(N);
+  for(let p=0;p<N;p++) a[p] = A[p*4]/255;
+  const caja = (src, dst, horiz) => {
+    const L = horiz ? W : H, M = horiz ? H : W;
+    for(let j=0;j<M;j++){
+      let s = 0; const at = k => src[horiz ? j*W + k : k*W + j];
+      for(let k=-r;k<=r;k++) s += at(Math.min(L-1, Math.max(0, k)));
+      for(let k=0;k<L;k++){
+        dst[horiz ? j*W + k : k*W + j] = s/(2*r+1);
+        s += at(Math.min(L-1, k+r+1)) - at(Math.max(0, k-r));
+      }
+    }
+  };
+  caja(a, t, true); caja(t, a, false);
+  for(let p=0;p<N;p++){
+    const v = Math.max(0, Math.min(1, (a[p] - 0.5)*2.6 + 0.5));
+    const i = p*4; A[i] = A[i+1] = A[i+2] = Math.round(v*255);
+  }
+  return A;
+}
+/**
+ * Color y contraste automáticos sobre el producto (no toca el fondo): estira niveles para que los
+ * blancos salgan blancos y los negros negros, con un poco más de saturación. Ajuste suave.
+ */
+function autoColor(px, A){
+  const hist = new Uint32Array(256); let n = 0;
+  for(let i=0;i<px.length;i+=4){
+    if(A[i] < 230) continue;
+    hist[Math.round(0.299*px[i] + 0.587*px[i+1] + 0.114*px[i+2])]++; n++;
+  }
+  if(n < 500) return;
+  const pct = q => { let c = 0; for(let v=0; v<256; v++){ c += hist[v]; if(c >= n*q) return v; } return 255; };
+  let lo = pct(0.005), hi = pct(0.995);
+  // solo se corrige lo que falta: blancos que no llegan a blanco o negros lavados
+  const off = Math.max(0, Math.min(lo, 30) - 4)*0.7;
+  const g = hi < 238 ? Math.min(1.12, 248 / Math.max(1, hi - off)) : 1;
+  if(off < 1 && g === 1) return;
+  const sat = 1.06;
+  for(let i=0;i<px.length;i+=4){
+    if(A[i] <= 5) continue;
+    let r = (px[i]-off)*g, gg = (px[i+1]-off)*g, b = (px[i+2]-off)*g;
+    const l = 0.299*r + 0.587*gg + 0.114*b;
+    r = l + (r-l)*sat; gg = l + (gg-l)*sat; b = l + (b-l)*sat;
+    const a = A[i]/255;   // en la orilla se mezcla con el original para no crear halo
+    px[i] = px[i]*(1-a) + r*a; px[i+1] = px[i+1]*(1-a) + gg*a; px[i+2] = px[i+2]*(1-a) + b*a;
+  }
+}
 function lienzoHD(st, box, rot, esc, alBorde){
   const m = st.mascara;
   if(!m || !st.blanco || esc >= 1) return null;
@@ -1241,7 +1331,7 @@ function lienzoHD(st, box, rot, esc, alBorde){
     const gf = cf.getContext('2d', {willReadFrequently:true});
     gf.imageSmoothingEnabled = true; gf.imageSmoothingQuality = 'high';
     gf.drawImage(foto, 0, 0, pw, ph);
-    const A = mascaraEscalada(m, box, pw, ph), D = gf.getImageData(0, 0, pw, ph), px = D.data;
+    const A = suavizarOrilla(rellenarHuecos(mascaraEscalada(m, box, pw, ph), pw, ph), pw, ph), D = gf.getImageData(0, 0, pw, ph), px = D.data;
     for(let i=0;i<px.length;i+=4){
       const a = A[i]/255;
       if(a <= 0.02){ px[i] = px[i+1] = px[i+2] = 255; continue; }
@@ -1249,11 +1339,15 @@ function lienzoHD(st, box, rot, esc, alBorde){
         const c = m.chroma.canal, l2 = c === 1 ? Math.max(px[i], px[i+2]) : Math.max(px[i], px[i+1]);
         if(px[i+c] > l2 && (a < 0.999 || px[i+c] < 115)) px[i+c] = l2;
       }
-      const R = Math.min(255, px[i]*m.gR), G = Math.min(255, px[i+1]*m.gG), B = Math.min(255, px[i+2]*m.gB);
-      px[i] = R*a + 255*(1-a); px[i+1] = G*a + 255*(1-a); px[i+2] = B*a + 255*(1-a);
+      px[i] = Math.min(255, px[i]*m.gR); px[i+1] = Math.min(255, px[i+1]*m.gG); px[i+2] = Math.min(255, px[i+2]*m.gB);
+    }
+    autoColor(px, A);
+    for(let i=0;i<px.length;i+=4){
+      const a = A[i]/255; if(a <= 0.02) continue;
+      px[i] = px[i]*a + 255*(1-a); px[i+1] = px[i+1]*a + 255*(1-a); px[i+2] = px[i+2]*a + 255*(1-a);
     }
     gf.putImageData(D, 0, 0);
-    enfocar(gf, pw, ph, 0.3);
+    enfocar(gf, pw, ph, 0.5);
     if(salida() === 'png') aplicarTransparencia(gf, A, pw, ph);
     return enCuadro(cf, alBorde);
   }catch(e){ console.error(e); return null; }
@@ -1282,7 +1376,7 @@ function aplicarTransparencia(g, A, W, H){
   const D = g.getImageData(0, 0, W, H), px = D.data;
   // Orilla: se cierra un poco hacia adentro y se toma el color de los vecinos de adentro (sin halo)
   const al = new Float32Array(W*H);
-  for(let p=0;p<W*H;p++){ const a = A[p*4]/255; al[p] = Math.max(0, Math.min(1, (a - 0.45) / 0.5)); }
+  for(let p=0;p<W*H;p++){ const a = A[p*4]/255; al[p] = Math.max(0, Math.min(1, (a - 0.3) / 0.55)); }
   const orig = new Uint8ClampedArray(px);
   for(let y=0;y<H;y++) for(let x=0;x<W;x++){
     const p = y*W + x, i = p*4, a = al[p];
@@ -1423,15 +1517,10 @@ function procesar(id){
       r = detectarFondo(datos, st.tol, true, tarjetaEn(ox, oy), null, chroma || verde, area.prot);
       // La tarjeta va parada en la misma línea que el frente del producto (o más adelante): lo que quede
       // debajo de su orilla inferior es piso o el borde del cajón, no producto.
-      if(st.autoArea && mk && r.box){
-        const corte = Math.round(mk.box.y + mk.box.h*1.22 + datos.height*0.01) - oy;
-        if(corte > r.box.y + r.box.h*0.75 && corte < r.box.y + r.box.h){
-          for(let y=Math.max(0,corte); y<datos.height; y++) for(let x2=0; x2<datos.width; x2++) r.fondo[y*datos.width + x2] = 1;
-          r.box.h = corte - r.box.y;
-        }
-      }
+      if(st.autoArea) cortarPiso(r, mk, datos, oy);
     } else if(chroma){
       r = detectarFondo(datosTodo, st.tol, false, tarjetaEn(0, 0), null, chroma);
+      cortarPiso(r, mk, datosTodo, 0);
     } else if(hoja){
       r = detectarFondo(datosTodo, st.tol, true, tarjetaEn(0, 0), hoja.mask);
     } else r = detectarFondo(datosTodo, st.tol, false, tarjetaEn(0, 0));
